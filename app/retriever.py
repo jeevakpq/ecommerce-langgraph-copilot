@@ -1,14 +1,18 @@
 import os
 import re
 import hashlib
+import pickle
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 
 import faiss
 import numpy as np
 import pandas as pd
-from langchain_huggingface import HuggingFaceEndpointEmbeddings
 from rank_bm25 import BM25Okapi
+from sklearn.decomposition import TruncatedSVD
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.pipeline import make_pipeline
+from sklearn.preprocessing import Normalizer
 
 from data.sample_data import CATALOG_ITEMS, POLICY_DOCS
 
@@ -22,22 +26,17 @@ class HybridCatalogRetriever:
         self,
         data_path: Optional[str] = None,
         cache_dir: str = "artifacts",
-        model_name: str = "sentence-transformers/all-MiniLM-L6-v2",
+        n_components: int = 128,
         force_rebuild: bool = False,
     ):
         self.data_path = data_path or os.getenv("CATALOG_DATA_PATH")
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self.model_name = model_name
-
-        hf_token = os.getenv("HF_TOKEN") or os.getenv("HUGGINGFACEHUB_API_TOKEN")
-        self.encoder = HuggingFaceEndpointEmbeddings(
-            model=self.model_name,
-            huggingfacehub_api_token=hf_token,
-        )
+        self.n_components = n_components
 
         self.index_path = self.cache_dir / "catalog.faiss"
         self.meta_path = self.cache_dir / "metadata.parquet"
+        self.encoder_path = self.cache_dir / "svd_encoder.pkl"
         self.sig_path = self.cache_dir / "dataset.sig"
 
         current_sig = self._compute_signature()
@@ -46,6 +45,7 @@ class HybridCatalogRetriever:
             not force_rebuild
             and self.index_path.exists()
             and self.meta_path.exists()
+            and self.encoder_path.exists()
             and self.sig_path.exists()
             and self.sig_path.read_text().strip() == current_sig
         ):
@@ -55,19 +55,13 @@ class HybridCatalogRetriever:
             self._build_and_persist(df, current_sig)
 
     def _compute_signature(self) -> str:
-        raw = f"{self.model_name}|"
+        raw = f"tfidf_svd_{self.n_components}|"
         if self.data_path and Path(self.data_path).exists():
             stat = Path(self.data_path).stat()
             raw += f"{Path(self.data_path).resolve()}|{stat.st_size}|{int(stat.st_mtime)}"
         else:
             raw += f"sample_data_{len(CATALOG_ITEMS)}_{len(POLICY_DOCS)}"
         return hashlib.sha256(raw.encode()).hexdigest()[:16]
-
-    def _embed_normalized(self, texts: List[str]) -> np.ndarray:
-        vecs = np.array(self.encoder.embed_documents(texts), dtype="float32")
-        norms = np.linalg.norm(vecs, axis=1, keepdims=True)
-        norms[norms == 0] = 1.0
-        return vecs / norms
 
     def _load_and_standardize_dataframe(self) -> pd.DataFrame:
         if self.data_path and Path(self.data_path).exists():
@@ -114,18 +108,43 @@ class HybridCatalogRetriever:
         return combined_df
 
     def _build_and_persist(self, df: pd.DataFrame, signature: str) -> None:
-        embeddings = self._embed_normalized(df["search_text"].tolist())
-        index = faiss.IndexFlatIP(embeddings.shape[1])
-        index.add(embeddings)
+        texts = df["search_text"].tolist()
+        tfidf = TfidfVectorizer(ngram_range=(1, 2), sublinear_tf=True, max_features=20000)
+        tfidf_matrix = tfidf.fit_transform(texts)
+
+        # Dynamically cap SVD dimensions for small sample corpora
+        k_dim = min(self.n_components, tfidf_matrix.shape[0] - 1, tfidf_matrix.shape[1] - 1)
+        k_dim = max(2, k_dim)
+
+        svd = TruncatedSVD(n_components=k_dim, random_state=42)
+        normalizer = Normalizer(copy=False)
+        lsa_pipeline = make_pipeline(svd, normalizer)
+
+        dense_vecs = lsa_pipeline.fit_transform(tfidf_matrix).astype("float32")
+        self.encoder = (tfidf, lsa_pipeline)
+
+        index = faiss.IndexFlatIP(dense_vecs.shape[1])
+        index.add(dense_vecs)
+
         faiss.write_index(index, str(self.index_path))
         df.to_parquet(self.meta_path, index=False)
+        with open(self.encoder_path, "wb") as f:
+            pickle.dump(self.encoder, f)
         self.sig_path.write_text(signature)
+
         self.index = index
         self.df = df
 
     def _load_from_disk(self) -> None:
         self.index = faiss.read_index(str(self.index_path))
         self.df = pd.read_parquet(self.meta_path)
+        with open(self.encoder_path, "rb") as f:
+            self.encoder = pickle.load(f)
+
+    def _encode_query(self, query: str) -> np.ndarray:
+        tfidf, lsa_pipeline = self.encoder
+        q_tfidf = tfidf.transform([query])
+        return lsa_pipeline.transform(q_tfidf).astype("float32")
 
     def search(
         self,
@@ -135,11 +154,11 @@ class HybridCatalogRetriever:
         min_rating: Optional[float] = None,
         brand: Optional[str] = None,
         top_k: int = 3,
-        candidate_pool: int = 50,
-        alpha: float = 0.65,
+        candidate_pool: int = 100,
+        alpha: float = 0.55,
     ) -> List[Dict[str, Any]]:
         k = min(candidate_pool, len(self.df))
-        q_emb = self._embed_normalized([query])
+        q_emb = self._encode_query(query)
         dense_scores, candidate_indices = self.index.search(q_emb, k)
 
         valid_mask = candidate_indices[0] >= 0
