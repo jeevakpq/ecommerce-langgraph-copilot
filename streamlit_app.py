@@ -2,6 +2,7 @@ import os
 import time
 import streamlit as st
 
+# Load Streamlit Cloud Secrets into environment variables for LangChain & Groq
 for secret_key in ("GROQ_API_KEY", "LANGCHAIN_API_KEY", "LANGCHAIN_TRACING_V2", "LANGCHAIN_PROJECT"):
     if secret_key in st.secrets and not os.getenv(secret_key):
         os.environ[secret_key] = str(st.secrets[secret_key])
