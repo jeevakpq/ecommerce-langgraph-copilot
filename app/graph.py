@@ -11,7 +11,6 @@ from app.retriever import HybridCatalogRetriever
 load_dotenv()
 
 llm = ChatGroq(model="openai/gpt-oss-120b", temperature=0)
-
 retriever = HybridCatalogRetriever()
 
 
@@ -20,8 +19,8 @@ def route_query(state: GraphState) -> GraphState:
     prompt = ChatPromptTemplate.from_messages([
         ("system", (
             "You are an e-commerce query router. Classify the user request into:\n"
-            "- 'product_search': finding, comparing, or asking specs/reviews of smartphones.\n"
-            "- 'policy_inquiry': return, replacement, refund, or warranty rules.\n"
+            "- 'product_search': finding, listing, comparing, or asking specs/brands/reviews of smartphones.\n"
+            "- 'policy_inquiry': return, replacement, refund, shipping, open-box delivery, or warranty rules.\n"
             "- 'out_of_scope': unrelated topics (politics, coding help, general trivia, etc.)."
         )),
         ("human", "{query}")
@@ -42,8 +41,9 @@ def extract_filters(state: GraphState) -> GraphState:
     prompt = ChatPromptTemplate.from_messages([
         ("system", (
             "Extract structured search filters from the e-commerce query. "
-            "Normalize brand names (e.g., 'Redmi' -> 'Xiaomi'). "
-            "IMPORTANT: Return null (None) for max_price, min_rating, and brand if not explicitly mentioned. Never return 0 or empty strings."
+            "Normalize brand names (e.g., 'Redmi' -> 'Xiaomi', 'Pixel' -> 'Google', 'iPhone' -> 'Apple'). "
+            "IMPORTANT: Return null (None) for max_price, min_rating, and brand if not explicitly requested. "
+            "Never return 0 or empty strings."
         )),
         ("human", "{query}")
     ])
@@ -51,7 +51,7 @@ def extract_filters(state: GraphState) -> GraphState:
     parsed: SearchFilters = chain.invoke({"query": state["user_query"]})
     filters = parsed.model_dump()
 
-    # Sanitize 0 or string 'null'/'none' values from open-source LLMs
+    # Sanitize 0 or string 'null'/'none' values from LLMs
     if not filters.get("max_price") or filters["max_price"] <= 0:
         filters["max_price"] = None
     if not filters.get("min_rating") or filters["min_rating"] <= 0:
@@ -63,7 +63,6 @@ def extract_filters(state: GraphState) -> GraphState:
     return {**state, "filters": filters}
 
 
-
 # --- NODE 3: Hybrid Retrieval ---
 def retrieve_docs(state: GraphState) -> GraphState:
     f = state["filters"]
@@ -73,7 +72,7 @@ def retrieve_docs(state: GraphState) -> GraphState:
         max_price=f.get("max_price"),
         min_rating=f.get("min_rating"),
         brand=f.get("brand"),
-        top_k=3,
+        top_k=8,
     )
     return {**state, "retrieved_docs": docs}
 
@@ -128,13 +127,23 @@ def generate_answer(state: GraphState) -> GraphState:
             "citations": []
         }
 
+    product_df = retriever.df[retriever.df["category"] == "product"]
+    available_brands = sorted(product_df["brand"].dropna().unique().tolist())
+    total_skus = int(len(product_df))
+    min_price = int(product_df["price"].min()) if total_skus > 0 else 0
+    max_price = int(product_df["price"].max()) if total_skus > 0 else 0
+    catalog_overview = (
+        f"Catalog Overview: {total_skus} smartphones available across {len(available_brands)} brands "
+        f"({', '.join(available_brands)}), priced from ₹{min_price:,} to ₹{max_price:,}."
+    )
+
     context_blocks = []
     citations = []
     for d in docs:
         citations.append(d["sku"])
         if d["category"] == "product":
             context_blocks.append(
-                f"[{d['sku']}] {d['title']} | Price: ₹{d['price']} | Rating: {d['rating']}/5\n"
+                f"[{d['sku']}] {d['title']} | Brand: {d['brand']} | Price: ₹{d['price']:,} | Rating: {d['rating']}/5\n"
                 f"Specs: {d['specs']}\nCustomer Feedback: {d['reviews_summary']}"
             )
         else:
@@ -143,14 +152,16 @@ def generate_answer(state: GraphState) -> GraphState:
     prompt = ChatPromptTemplate.from_messages([
         ("system", (
             "You are an accurate E-Commerce Catalog & Support Assistant. "
-            "Answer strictly using ONLY the provided context. Cite product/policy SKUs like [SM-A55-5G]. "
-            "If comparing multiple phones, include a concise Markdown comparison table. Never invent specs or prices."
+            "Answer strictly using ONLY the provided context and Catalog Overview. "
+            "Cite product/policy SKUs like [SM-A55-5G] whenever referencing specific items or policies. "
+            "If comparing multiple phones, include a concise Markdown comparison table. "
+            "Never invent specs, brands, or prices."
         )),
         ("human", "Question: {query}\n\nVerified Context:\n{context}")
     ])
     response = (prompt | llm).invoke({
         "query": state["user_query"],
-        "context": "\n\n".join(context_blocks)
+        "context": f"{catalog_overview}\n\n" + "\n\n".join(context_blocks)
     })
 
     return {
