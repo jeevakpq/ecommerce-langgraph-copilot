@@ -20,7 +20,7 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-    .block-container { padding-top: 1.75rem; padding-bottom: 2rem; max-width: 960px; }
+    .block-container { padding-top: 3.75rem; padding-bottom: 2rem; max-width: 960px; }
     .hero-badge {
         display: inline-block; padding: 0.25rem 0.65rem; margin: 0 0.4rem 0.5rem 0;
         border-radius: 999px; font-size: 0.78rem; font-weight: 600;
@@ -32,6 +32,7 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
 
 # --- SIDEBAR: Catalog Stats & LangGraph Architecture ---
 with st.sidebar:
