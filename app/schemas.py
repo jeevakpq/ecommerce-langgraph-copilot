@@ -10,18 +10,15 @@ class RouteDecision(BaseModel):
 
 
 class SearchFilters(BaseModel):
-    semantic_query: str = Field(
-        description="Clean search query focusing on product features, use case, or policy topic."
+    semantic_query: str = Field(description="Core product search query for semantic/lexical matching")
+    max_price: Optional[int] = Field(default=None, description="Maximum price budget in INR if mentioned")
+    min_rating: Optional[float] = Field(default=None, description="Minimum star rating (1.0 to 5.0) if mentioned")
+    brand: Optional[str] = Field(default=None, description="Normalized brand name if specified")
+    sort_by: Optional[Literal["relevance", "price_desc", "price_asc", "rating_desc"]] = Field(
+        default="relevance",
+        description="Use 'price_desc' for highest/most expensive, 'price_asc' for cheapest/lowest price, 'rating_desc' for highest rated, else 'relevance'."
     )
-    max_price: Optional[int] = Field(
-        default=None, description="Maximum price in INR if mentioned by user."
-    )
-    min_rating: Optional[float] = Field(
-        default=None, description="Minimum star rating (1.0 to 5.0) if mentioned."
-    )
-    brand: Optional[str] = Field(
-        default=None, description="Normalized brand name (e.g., Samsung, OnePlus, Xiaomi, iQOO, Motorola) if specified."
-    )
+
 
 
 class GradeDecision(BaseModel):

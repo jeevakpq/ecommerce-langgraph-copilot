@@ -72,8 +72,10 @@ def retrieve_docs(state: GraphState) -> GraphState:
         max_price=f.get("max_price"),
         min_rating=f.get("min_rating"),
         brand=f.get("brand"),
+        sort_by=f.get("sort_by", "relevance"),
         top_k=8,
     )
+
     return {**state, "retrieved_docs": docs}
 
 

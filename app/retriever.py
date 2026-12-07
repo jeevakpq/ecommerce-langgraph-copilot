@@ -68,9 +68,16 @@ class HybridCatalogRetriever:
             path = Path(self.data_path)
             df = pd.read_parquet(path) if path.suffix.lower() == ".parquet" else pd.read_csv(path, low_memory=False)
             col_map = {
-                "product_id": "sku", "id": "sku", "name": "title", "product_name": "title",
-                "discounted_price": "price", "actual_price": "price", "ratings": "rating",
-                "description": "specs", "about_product": "specs", "review": "reviews_summary",
+                "product_id": "sku",
+                "id": "sku",
+                "name": "title",
+                "product_name": "title",
+                "discounted_price": "price",
+                "actual_price": "price",
+                "ratings": "rating",
+                "description": "specs",
+                "about_product": "specs",
+                "review": "reviews_summary",
             }
             df = df.rename(columns={k: v for k, v in col_map.items() if k in df.columns and v not in df.columns})
             if "sku" not in df.columns:
@@ -85,9 +92,14 @@ class HybridCatalogRetriever:
                 df["reviews_summary"] = ""
             df["price"] = (
                 df["price"].astype(str).str.replace(r"[^\d.]", "", regex=True).replace("", "0").astype(float).astype(int)
-                if "price" in df.columns else 0
+                if "price" in df.columns
+                else 0
             )
-            df["rating"] = pd.to_numeric(df["rating"], errors="coerce").fillna(0.0).astype(float) if "rating" in df.columns else 0.0
+            df["rating"] = (
+                pd.to_numeric(df["rating"], errors="coerce").fillna(0.0).astype(float)
+                if "rating" in df.columns
+                else 0.0
+            )
             df["category"] = "product"
             keep_cols = ["sku", "title", "brand", "category", "price", "rating", "specs", "reviews_summary"]
             catalog_df = df[keep_cols].fillna({"brand": "Generic", "specs": "", "reviews_summary": ""})
@@ -112,7 +124,6 @@ class HybridCatalogRetriever:
         tfidf = TfidfVectorizer(ngram_range=(1, 2), sublinear_tf=True, max_features=20000)
         tfidf_matrix = tfidf.fit_transform(texts)
 
-        # Dynamically cap SVD dimensions for small sample corpora
         k_dim = min(self.n_components, tfidf_matrix.shape[0] - 1, tfidf_matrix.shape[1] - 1)
         k_dim = max(2, k_dim)
 
@@ -153,8 +164,9 @@ class HybridCatalogRetriever:
         max_price: Optional[int] = None,
         min_rating: Optional[float] = None,
         brand: Optional[str] = None,
-        top_k: int = 3,
-        candidate_pool: int = 100,
+        sort_by: Optional[str] = "relevance",
+        top_k: int = 8,
+        candidate_pool: int = 200,
         alpha: float = 0.55,
     ) -> List[Dict[str, Any]]:
         k = min(candidate_pool, len(self.df))
@@ -188,7 +200,15 @@ class HybridCatalogRetriever:
         bm25_norm = bm25_raw / bm25_raw.max() if bm25_raw.max() > 0 else bm25_raw
 
         candidates["score"] = (alpha * candidates["dense_score"].to_numpy()) + ((1.0 - alpha) * bm25_norm)
-        top_hits = candidates.sort_values("score", ascending=False).head(top_k)
+
+        if sort_by == "price_desc":
+            top_hits = candidates.sort_values("price", ascending=False).head(top_k)
+        elif sort_by == "price_asc":
+            top_hits = candidates.sort_values("price", ascending=True).head(top_k)
+        elif sort_by == "rating_desc":
+            top_hits = candidates.sort_values(["rating", "price"], ascending=[False, False]).head(top_k)
+        else:
+            top_hits = candidates.sort_values("score", ascending=False).head(top_k)
 
         return [
             {
